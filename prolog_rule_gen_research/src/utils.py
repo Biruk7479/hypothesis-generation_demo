@@ -1,73 +1,439 @@
 import re
 
-def improved_paragraph_split(text, max_chunk_length=1000):
-    """
-    Splits text into paragraphs/chunks, handling document artifacts and ensuring chunks are not too long for LLM processing.
-    Args:
-        text (str): Raw text from the document.
-        max_chunk_length (int): Maximum character length for each chunk.
-    Returns:
-        list: List of paragraphs/chunks.
-    """
-    print("Starting paragraph splitting...")
-    # Log raw text for debugging
-    print(f"Raw text sample (first 500 chars): {text[:500]}...")
-
-    # Replace multiple newlines and clean up artifacts
+def clean_and_filter_sentences(text):
+    print("Starting text cleaning and filtering...")
+    
+    # Split into lines for initial filtering
+    lines = text.split('\n')
+    filtered_lines = []
+    
+    # Patterns to identify and remove non-essential content
+    skip_patterns = [
+        # References and citations
+        r'^\s*\d+\.\s*[A-Z].*?et al\.',  # Numbered references
+        r'^\s*\[[0-9,\-\s]+\]',  # Citation brackets
+        r'^\s*References\s*$',  # References section header
+        r'^\s*Bibliography\s*$',  # Bibliography header
+        
+        # Headers and footers
+        r'^\s*Page\s+\d+',  # Page numbers
+        r'^\s*(Abstract|ABSTRACT)\s*$',  # Abstract headers
+        r'^\s*(Introduction|INTRODUCTION)\s*$',  # Section headers (standalone)
+        r'^\s*(Methods|METHODS)\s*$',
+        r'^\s*(Results|RESULTS)\s*$',
+        r'^\s*(Discussion|DISCUSSION)\s*$',
+        r'^\s*(Conclusion|CONCLUSIONS?)\s*$',
+        r'^\s*\d+\.\s*(Introduction|Methods|Results|Discussion)',  # Numbered section headers
+        
+        # Metadata and administrative
+        r'^\s*doi:',  # DOI lines
+        r'^\s*http[s]?://',  # URLs
+        r'^\s*www\.',  # Web addresses
+        r'^\s*©.*?rights reserved',  # Copyright notices
+        r'^\s*Received:.*?Accepted:',  # Submission dates
+        r'^\s*(Keywords?:?|Key words?:?)',  # Keywords lines
+        r'^\s*Corresponding author',  # Author correspondence
+        r'^\s*Email:',  # Email addresses
+        
+        # Figure and table references (standalone)
+        r'^\s*(Figure|Fig\.?|Table|Supplementary)\s+\d+',
+        r'^\s*See (Figure|Fig\.?|Table)',
+        
+        # Acknowledgments and funding
+        r'^\s*(Acknowledgments?|Funding|Grant)',
+        r'^\s*This work was supported',
+        r'^\s*The authors? (thank|acknowledge)',
+        
+        # Mathematical formulas (standalone)
+        r'^\s*[=<>≤≥±∞∑∏∫]',  # Mathematical symbols at start
+        r'^\s*\([0-9]+\)\s*$',  # Equation numbers
+        
+        # Very short or incomplete lines
+        r'^\s*[a-z]{1,2}\s*$',  # Single letters
+        r'^\s*\d+\s*$',  # Just numbers
+        r'^\s*[\.,:;]\s*$',  # Just punctuation
+    ]
+    
+    for line in lines:
+        line = line.strip()
+        
+        # Skip empty lines
+        if not line:
+            continue
+            
+        # Skip lines matching any skip pattern
+        if any(re.match(pattern, line, re.IGNORECASE) for pattern in skip_patterns):
+            continue
+            
+        # Additional content-based filtering
+        # Skip lines that are likely metadata or artifacts
+        if (len(line) < 10 or  # Very short lines
+            line.count('_') > 3 or  # Lines with many underscores (formatting)
+            line.count('|') > 2 or  # Table separators
+            line.startswith('*') or  # Bullet points without content
+            line.startswith('-') and len(line) < 20 or  # Short dash lines
+            line.isupper() and len(line) < 50 or  # Short all-caps lines (likely headers)
+            re.match(r'^\s*[A-Z\s]{3,20}\s*$', line)):  # Short all-caps lines
+            continue
+            
+        filtered_lines.append(line)
+    
+    # Rejoin and apply sentence-level filtering
+    text = ' '.join(filtered_lines)
+    
+    # Additional text cleaning
     text = re.sub(r'-\n', '', text)  # Handle hyphenated line breaks
-    text = re.sub(r'\n\s*\n+', '\n\n', text)  # Normalize multiple newlines
-    text = re.sub(r'\n(?![A-Z0-9])', ' ', text)  # Merge lines within paragraphs
-    text = re.sub(r'\s+', ' ', text)  # Normalize spaces
+    text = re.sub(r'\s+', ' ', text)  # Normalize whitespace
+    text = re.sub(r'\[\d+\]', '', text)  # Remove citation numbers [1], [2], etc.
+    text = re.sub(r'\([^)]*?et al\..*?\)', '', text)  # Remove inline citations
+    text = re.sub(r'Fig\.?\s*\d+[a-z]?', 'Figure', text)  # Normalize figure references
+    text = re.sub(r'Table\s*\d+', 'Table', text)  # Normalize table references
+    
+    # Split into sentences and filter
+    sentences = re.split(r'(?<=\.)\s+', text)
+    filtered_sentences = []
+    
+    for sentence in sentences:
+        sentence = sentence.strip()
+        
+        # Skip sentences that are likely not meaningful
+        if (len(sentence.split()) < 5 or  # Too short
+            len(sentence.split()) > 100 or  # Too long (likely formatting error)
+            sentence.count('(') != sentence.count(')') or  # Unbalanced parentheses
+            sentence.count('[') != sentence.count(']') or  # Unbalanced brackets
+            not re.search(r'[a-zA-Z]', sentence) or  # No letters
+            sentence.count('.') > 5):  # Too many periods (likely formatting error)
+            continue
+            
+        # Must end with proper punctuation for complete sentences
+        if sentence.endswith(('.', '!', '?', ':')):
+            filtered_sentences.append(sentence)
+    
+    cleaned_text = ' '.join(filtered_sentences)
+    
+    print(f"Text cleaning complete. Original length: {len(text)} chars, Cleaned length: {len(cleaned_text)} chars")
+    print(f"Removed {len(lines) - len(filtered_sentences)} lines/sentences")
+    
+    return cleaned_text
 
-    # Split into paragraphs
-    paragraphs = [p.strip() for p in text.split('\n\n') if p.strip()]
-    # Filter out very short paragraphs (likely headers/footers) and specific metadata
-    paragraphs = [p for p in paragraphs if len(p.split()) >= 3 and not p.startswith(('doi:', 'http', 'Page'))]
+def improved_paragraph_split(text, max_chunk_length=1000):
+    print("Starting paragraph splitting...")
+    
+    # First clean and filter the text
+    cleaned_text = clean_and_filter_sentences(text)
+    
+    if not cleaned_text.strip():
+        print("No meaningful content found after cleaning.")
+        return []
+    
+    print(f"Cleaned text sample (first 300 chars): {cleaned_text[:300]}...")
 
-    # Further split long paragraphs into chunks if exceeding max length
+    # Split into sentences first
+    sentences = re.split(r'(?<=\.)\s+', cleaned_text)
+    sentences = [s.strip() for s in sentences if s.strip()]
+    
+    # Group sentences into chunks based on content similarity and length
     chunks = []
-    for p in paragraphs:
-        if len(p) > max_chunk_length:
-            # Split long paragraph into smaller chunks
-            sentences = re.split(r'(?<=\.)\s+', p)
-            current_chunk = ''
-            for sentence in sentences:
-                if len(current_chunk) + len(sentence) <= max_chunk_length:
-                    current_chunk += sentence + ' '
-                else:
-                    chunks.append(current_chunk.strip())
-                    current_chunk = sentence + ' '
-            if current_chunk:
-                chunks.append(current_chunk.strip())
+    current_chunk = ''
+    
+    for sentence in sentences:
+        # Check if adding this sentence would exceed max length
+        if len(current_chunk) + len(sentence) + 1 <= max_chunk_length:
+            current_chunk += sentence + ' '
         else:
-            chunks.append(p)
+            # Save current chunk if it has content
+            if current_chunk.strip():
+                chunks.append(current_chunk.strip())
+            current_chunk = sentence + ' '
+    
+    # Add the last chunk if it has content
+    if current_chunk.strip():
+        chunks.append(current_chunk.strip())
+    
+    # Final quality check - remove chunks that are too short or likely noise
+    quality_chunks = []
+    for chunk in chunks:
+        # Must have at least 2 sentences or be substantial
+        sentence_count = chunk.count('.') + chunk.count('!') + chunk.count('?')
+        word_count = len(chunk.split())
+        
+        if (sentence_count >= 2 or word_count >= 20) and word_count >= 10:
+            quality_chunks.append(chunk)
+        else:
+            print(f"Filtered out low-quality chunk: {chunk[:100]}...")
+    
+    print(f"Created {len(quality_chunks)} high-quality chunks from {len(sentences)} sentences")
+    if quality_chunks:
+        print(f"Sample chunk (first 150 chars): {quality_chunks[0][:150]}...")
+    
+    return quality_chunks
 
-    # Log extracted chunks
-    print(f"Extracted {len(chunks)} chunks. Sample (first 100 chars): {chunks[0][:100] if chunks else 'None'}...")
-    return chunks
+# def extract_gene_related_knowledge_elements(chunk, llm_call, index=0, total=1):
+#     print(f"Processing chunk {index + 1} of {total}...")
+#     clean_chunk = ' '.join(chunk.split())
+    
+#     prompt = f"""Extract gene-related knowledge statements from this research text. Focus ONLY on statements about genes and their relationships to phenotypes, expression, pathways, diseases, and mutations.
 
-def extract_claims(chunk, llm_call, index, total):
-    """
-    Extracts sentences containing scientific claims from a chunk (paragraph).
-    Args:
-        chunk (str): The chunk to analyze.
-        llm_call (function): Function to call the LLM.
-        index (int): Current chunk index (for progress tracking).
-        total (int): Total number of chunks (for progress tracking).
-    Returns:
-        list: List of claim sentences from the chunk.
-    """
-    print(f"Processing chunk {index + 1} of {total}...")
-    prompt = f"""
-    Extract all sentences from the following chunk of a biomedical research paper that contain scientific claims or key findings (results, hypotheses, or conclusions from the study). Return them as a comma-separated list. If no claims, return 'NONE'.
+# Text: "{clean_chunk}"
 
-    Chunk: "{chunk}"
-    """
-    output = llm_call(prompt, max_length=300)
-    if isinstance(output, str) and output.strip() != 'NONE':
-        claims = [claim.strip() for claim in output.split(',') if claim.strip()]
-    else:
-        claims = []
-    print(f"Chunk {index + 1}: {len(claims)} claims extracted")
-    print(f"Claims: {claims}")
-    return claims
+# Extract statements that describe:
+
+# 1.  **Factual Assertions about Genes**: Direct statements of fact about a gene's role, nature, or classification.
+#     *   *Example*: "GATA3 is a master regulator."
+#     *   *Example*: "OVOL1 is a transcription factor involved in epithelial cell differentiation."
+
+# 2.  **Causal & Functional Relationships**: How a gene affects or is affected by other biological entities. This includes regulation, expression, and modulation.
+#     *   *Example*: "GATA3 modulates the expression and production of type 2 cytokines."
+#     *   *Example*: "OVOL1 regulates the expression of FLG."
+#     *   *Example*: "IRF1 is upregulated by rhinovirus (RV) in epithelial cells."
+
+# 3.  **Conditional Statements**: If-then or condition-dependent statements involving genes.
+#     *   *Example*: "If the SNP is an eQTL for that gene, the causal variant acts on the phenotype."
+#     *   *Example*: "This gene plays a role in asthma through epigenetic modifications."
+
+# 4.  **Gene-Disease/Phenotype Associations**: Direct links between a gene and a disease, trait, or phenotype.
+#     *   *Example*: "GATA3 is a candidate risk gene for COA."
+#     *   *Example*: "Immune disease risk variants regulate gene expression dynamics."
+
+# REQUIREMENTS:
+# -   **Prioritize statements with specific gene names** (e.g., GATA3, OVOL1, IRF1, BACH2).
+# -   Return each complete statement on a separate line.
+# -   Use the exact wording from the source text.
+# -   Focus on relationships, functions, and factual descriptions.
+# -   Exclude general statements about genetics or methods unless they describe a specific, rule-like mechanism.
+# -   If no relevant statements are found, return 'NONE'.
+
+# Reject sentences that are:
+# - Titles or section headers
+# - Incomplete phrases or fragments
+# - General statements without specific relationships
+# - Methodology descriptions
+# - References or citations
+
+# Gene-Related Knowledge Elements:"""
+    
+#     try:
+#         response = llm_call(prompt)
+#         if response and response.strip() != 'NONE':
+#             # Split response into individual claims
+#             potential_claims = [c.strip() for c in response.split('\n') if c.strip()]
+            
+#             # Filter and clean claims
+#             verified_claims = []
+#             for claim in potential_claims:
+#                 # Skip introductory phrases and numbering
+#                 if claim.startswith(('Sure!', 'Here are', 'Note:', 'NONE', 'Example:', 'Examples:')):
+#                     continue
+                
+#                 # Remove numbering and clean up the gene-related knowledge element
+#                 clean_grke = re.sub(r'^\d+\.\s*', '', claim)  # Remove "1. ", "2. ", etc.
+#                 clean_grke = re.sub(r'^["\']|["\']$', '', clean_grke)  # Remove surrounding quotes
+#                 clean_grke = clean_grke.strip()
+                
+#                 # Skip empty or very short statements
+#                 if len(clean_grke.split()) < 5:
+#                     continue
+                
+#                 # Check if it contains gene-related keywords
+#                 gene_keywords = ['gene', 'genes', 'genetic', 'genotype', 'gene expression', 'expression', 
+#                                'mutation', 'mutations', 'mutant', 'allele', 'alleles', 'locus', 'loci', 'transcript',
+#                                'transcription', 'regulation', 'regulatory', 'promoter', 'enhancer']
+                
+#                 relationship_keywords = ['affects', 'causes', 'leads to', 'characterizes', 'associates',
+#                                        'regulates', 'controls', 'influences', 'modulates', 'correlates',
+#                                        'predicts', 'upregulated', 'downregulated', 'overexpressed']
+                
+#                 phenotype_keywords = ['phenotype', 'phenotypes', 'trait', 'traits', 'disease', 'disorder',
+#                                     'syndrome', 'pathology', 'symptoms', 'manifestation']
+                
+#                 # Check for specific gene mentions (common patterns)
+                
+#                 gene_patterns = [
+#                     r'\b[A-Z][A-Z0-9]{2,}\b',  # Gene symbols like TP53, BRCA1, etc.
+#                     r'\bensg\d+\b',  # Ensembl gene IDs like ENSG00000141510
+#                     r'\b[a-z]{3,}\d+\b',  # Gene names like brca1, tp53, etc.
+#                     r'\b[A-Z]{1,2}\d+[A-Z]?\b',  # Gene names like P53, H3K4, etc.
+#                     r'\bgene\([^)]+\)',  # gene(something) format
+#                     r'\bsnp\([^)]+\)',   # snp(something) format
+#                 ]
+                
+#                 has_specific_gene = any(re.search(pattern, clean_grke, re.IGNORECASE) for pattern in gene_patterns)
+#                 has_gene_content = any(keyword.lower() in clean_grke.lower() for keyword in gene_keywords)
+#                 has_relationship = any(keyword.lower() in clean_grke.lower() for keyword in relationship_keywords)
+#                 has_phenotype_content = any(keyword.lower() in clean_grke.lower() for keyword in phenotype_keywords)
+                
+#                 # Must have gene content OR specific gene mention, AND either a relationship or phenotype reference
+#                 if (has_gene_content or has_specific_gene) and (has_relationship or has_phenotype_content):
+#                     # More flexible verification - check if key parts exist in the chunk
+#                     grke_words = set(clean_grke.lower().split())
+#                     chunk_words = set(clean_chunk.lower().split())
+                    
+#                     # Check if at least 60% of GRKE words are present in the chunk
+#                     overlap = len(grke_words.intersection(chunk_words))
+#                     if overlap / len(grke_words) >= 0.6:
+#                         verified_claims.append(clean_grke)
+#                         if has_specific_gene:
+#                             print(f"Verified GRKE (specific gene): {clean_grke}")
+#                         else:
+#                             print(f"Verified GRKE (general): {clean_grke}")
+#                     else:
+#                         print(f"Rejected unverified GRKE: {claim}")
+#                 else:
+#                     print(f"Rejected non-gene-related statement: {claim}")
+            
+#             print(f"Chunk {index + 1}: {len(verified_claims)} gene-related knowledge elements extracted")
+#             print(f"Verified GRKEs: {verified_claims}")
+#             return verified_claims
+            
+#     except Exception as e:
+#         print(f"Error processing chunk: {e}")
+    
+#     return []
+
+
+
+def extract_gene_related_knowledge_elements(chunk, llm_call, chunk_idx, total_chunks):
+    
+    print(f"Processing chunk {chunk_idx + 1} of {total_chunks}...")
+    
+    # Clean the chunk
+    clean_chunk = ' '.join(chunk.split())
+    
+    # Debug: Show chunk preview
+    print(f"Chunk content preview: '{clean_chunk[:100]}...'")
+    
+    # Enhanced prompt focused on quality over quantity
+    prompt = f"""Extract gene-related factual statements from this research text. You must ONLY extract complete, specific statements about named genes and their biological relationships.
+
+Text: "{clean_chunk}"
+
+STRICT EXTRACTION RULES:
+
+1. **MUST Include Specific Gene Names**:
+   - Extract ONLY if the statement mentions a specific gene symbol (e.g., GATA3, IRF1, BACH2, TP53, BRCA1)
+   - REJECT if it uses vague terms like "this gene", "the gene", "risk variants", "disease genes"
+   - REJECT if it only mentions gene classes without specific names (e.g., "CCAAT/enhancer-binding proteins")
+
+2. **MUST Be Complete Sentences**:
+   - Must have a clear subject (named gene), action verb, and object
+   - REJECT incomplete fragments, broken sentences, or citations
+   - REJECT sentences with ellipsis (...) or unclear references
+   - Minimum 8 words, maximum 50 words
+
+3. **MUST Describe Biological Relationships**:
+   - Extract statements showing how genes: regulate, modulate, control, affect, encode, express, cause, associate with, or influence other biological entities
+   - REJECT general descriptions, methodology, or summaries
+   - REJECT title-like phrases starting with "The role of", "The significance of", "The impact of"
+
+4. **Extract These Types**:
+   a) **Gene Function**: "GATA3 modulates the expression and production of type 2 cytokines"
+   b) **Gene Regulation**: "IRF1 is upregulated by rhinovirus in epithelial cells"
+   c) **Gene-Disease Links**: "BACH2 regulates CD8+ T cell differentiation by controlling access of AP-1 factors"
+   d) **Conditional Gene Behavior**: "Immune disease variants modulate gene expression in regulatory CD4+ T cells"
+
+5. **REJECT These**:
+   - Incomplete or fragmented text with citations, abbreviations, or broken formatting
+   - Statements without specific gene names
+   - General genome architecture or methodological descriptions
+   - Titles, headers, or noun phrases without action verbs
+   - Sentences starting with pronouns or vague references ("This gene", "These variants")
+   - Broad statements like "Genome-wide enhancer maps link risk variants to disease genes"
+
+OUTPUT FORMAT:
+- Return each complete statement on a separate line
+- Use exact wording from the source text
+- If NO statements meet ALL criteria above, return 'NONE'
+
+Gene-Related Knowledge Elements:"""
+
+    try:
+        response = llm_call(prompt)
+        
+        # Debug: Show LLM response status
+        if not response or response.strip().upper() == 'NONE':
+            print(f"LLM returned 'NONE' or empty response")
+            return []
+        
+        # Parse response
+        lines = [line.strip() for line in response.split('\n') if line.strip()]
+        
+        # Debug: Show potential claims count
+        print(f"LLM returned {len(lines)} potential claims for chunk {chunk_idx + 1}")
+        
+        # Filter and verify
+        verified = []
+        for line in lines:
+            # Remove common prefixes
+            line = line.lstrip('*-•123456789. ')
+            
+            if not line or line.upper() == 'NONE':
+                continue
+            
+            # Enhanced validation checks using pattern-based approach
+            line_lower = line.lower()
+            
+            # Check 1: Minimum and maximum length
+            word_count = len(line.split())
+            if word_count < 8 or word_count > 50:
+                print(f"Rejected (length {word_count} words): {line[:80]}...")
+                continue
+            
+            # Check 2: Must contain specific gene pattern (gene symbols: 3+ uppercase letters/numbers)
+            # This catches GATA3, IRF1, TP53, BRCA1, etc.
+            has_specific_gene = bool(re.search(r'\b[A-Z][A-Z0-9]{2,}\b', line))
+            
+            # Check 3: Must have verb-like structure (contains common verb patterns)
+            # Look for -s, -ed, -ing endings, or auxiliary verbs, or linking verbs
+            has_verb_structure = bool(re.search(
+                r'\b(is|are|was|were|been|has|have|had|do|does|did|can|could|will|would|may|might|should|must)\b|'
+                r'\b\w+s\b|'  # Words ending in 's' (e.g., regulates, affects)
+                r'\b\w+ed\b|'  # Words ending in 'ed' (e.g., upregulated, encoded)
+                r'\b\w+ing\b',  # Words ending in 'ing' (e.g., encoding, regulating)
+                line_lower
+            ))
+            
+            # Check 4: Must NOT contain problematic formatting patterns
+            problematic_patterns = [
+                r'\.\.\.+',  # Multiple ellipsis
+                r'\[[\d,\s-]+\]',  # Citation brackets [1,2,3]
+                r':\s*$',  # Ends with colon (likely incomplete)
+                r'\b(MPRA|eQTL|SNP|CRE)\s*:',  # Abbreviations followed by colon
+                r'\([^)]{50,}\)',  # Very long parenthetical (likely citation)
+            ]
+            has_formatting_issues = any(re.search(pattern, line) for pattern in problematic_patterns)
+            
+            # Check 5: Must have balanced punctuation
+            has_balanced_parens = line.count('(') == line.count(')')
+            has_balanced_brackets = line.count('[') == line.count(']')
+            
+            # Check 6: Verify content overlap with source chunk (must be grounded in text)
+            line_words = set(w.lower() for w in re.findall(r'\b\w+\b', line))
+            chunk_words = set(w.lower() for w in re.findall(r'\b\w+\b', clean_chunk))
+            overlap = len(line_words & chunk_words) / len(line_words) if line_words else 0
+            
+            # Final validation: Apply all checks
+            validation_results = {
+                'has_specific_gene': has_specific_gene,
+                'has_verb_structure': has_verb_structure,
+                'no_formatting_issues': not has_formatting_issues,
+                'balanced_punctuation': has_balanced_parens and has_balanced_brackets,
+                'grounded_in_text': overlap >= 0.5
+            }
+            
+            # Statement must pass all checks
+            if all(validation_results.values()):
+                verified.append(line)
+                print(f"✓ Verified GRKE: {line[:80]}...")
+            else:
+                # Report which checks failed
+                failed_checks = [k for k, v in validation_results.items() if not v]
+                print(f"✗ Rejected ({', '.join(failed_checks)}): {line[:80]}...")
+        
+        print(f"Chunk {chunk_idx + 1}: {len(verified)} gene-related knowledge elements extracted")
+        print(f"Verified GRKEs: {verified}")
+        
+        return verified
+        
+    except Exception as e:
+        print(f"Error processing chunk: {e}")
+        return []
