@@ -10,10 +10,11 @@ def initialize_gemini_llm():
 
     try:
         genai.configure(api_key=api_key)
-        model = genai.GenerativeModel('gemini-2.5-pro')
-        print("Google Gemini LLM initialized successfully with gemini-2.5-pro.")
+        model_name = 'gemini-2.5-flash'
+        model = genai.GenerativeModel(model_name)
+        print(f"Google Gemini LLM initialized successfully with {model_name}.")
 
-        def call_gemini(prompt, max_length=2048): # Gemini uses max_output_tokens, not max_length
+        def call_gemini(prompt, max_length=2048):
             """
             Calls the Gemini model with retry logic.
             """

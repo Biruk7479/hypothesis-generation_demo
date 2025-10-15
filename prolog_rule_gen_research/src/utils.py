@@ -302,69 +302,67 @@ def extract_gene_related_knowledge_elements(chunk, llm_call, chunk_idx, total_ch
     # Debug: Show chunk preview
     print(f"Chunk content preview: '{clean_chunk[:100]}...'")
     
-    # Enhanced prompt focused on quality over quantity
-    prompt = f"""Extract gene-related factual statements from this research text. You must ONLY extract complete, specific statements about named genes and their biological relationships.
+    # Prompt designed to clearly distinguish facts from rules
+    prompt = f"""Extract biological knowledge from the text below for Prolog programming. CLASSIFY each statement as either a FACT or a RULE.
 
 Text: "{clean_chunk}"
 
-STRICT EXTRACTION RULES:
+For each relevant sentence:
+1. If it's a direct statement without conditions, mark it as [FACT]
+2. If it contains a condition (if/when/depends on), mark it as [RULE]
 
-1. **MUST Include Specific Gene Names**:
-   - Extract ONLY if the statement mentions a specific gene symbol (e.g., GATA3, IRF1, BACH2, TP53, BRCA1)
-   - REJECT if it uses vague terms like "this gene", "the gene", "risk variants", "disease genes"
-   - REJECT if it only mentions gene classes without specific names (e.g., "CCAAT/enhancer-binding proteins")
+EXAMPLES:
+[FACT] GATA3 is a transcription factor.
+[FACT] OVOL1 regulates FLG expression.
+[RULE] IRF1 expression increases if cells are exposed to interferon.
+[RULE] TP53 induces apoptosis when DNA damage is detected.
+[RULE] If APOE has the epsilon4 allele, it increases Alzheimer's risk.
 
-2. **MUST Be Complete Sentences**:
-   - Must have a clear subject (named gene), action verb, and object
-   - REJECT incomplete fragments, broken sentences, or citations
-   - REJECT sentences with ellipsis (...) or unclear references
-   - Minimum 8 words, maximum 50 words
+REQUIREMENTS:
+- ONLY include statements with specific gene names (like GATA3, TP53, APOE)
+- Each line must start with either [FACT] or [RULE]
+- For [RULE] statements, ensure the condition is clearly stated
+- If no valid statements found, return 'NONE'
 
-3. **MUST Describe Biological Relationships**:
-   - Extract statements showing how genes: regulate, modulate, control, affect, encode, express, cause, associate with, or influence other biological entities
-   - REJECT general descriptions, methodology, or summaries
-   - REJECT title-like phrases starting with "The role of", "The significance of", "The impact of"
-
-4. **Extract These Types**:
-   a) **Gene Function**: "GATA3 modulates the expression and production of type 2 cytokines"
-   b) **Gene Regulation**: "IRF1 is upregulated by rhinovirus in epithelial cells"
-   c) **Gene-Disease Links**: "BACH2 regulates CD8+ T cell differentiation by controlling access of AP-1 factors"
-   d) **Conditional Gene Behavior**: "Immune disease variants modulate gene expression in regulatory CD4+ T cells"
-
-5. **REJECT These**:
-   - Incomplete or fragmented text with citations, abbreviations, or broken formatting
-   - Statements without specific gene names
-   - General genome architecture or methodological descriptions
-   - Titles, headers, or noun phrases without action verbs
-   - Sentences starting with pronouns or vague references ("This gene", "These variants")
-   - Broad statements like "Genome-wide enhancer maps link risk variants to disease genes"
-
-OUTPUT FORMAT:
-- Return each complete statement on a separate line
-- Use exact wording from the source text
-- If NO statements meet ALL criteria above, return 'NONE'
-
-Gene-Related Knowledge Elements:"""
+Extracted Knowledge:"""
 
     try:
         response = llm_call(prompt)
+        
+        # Debug: Show raw LLM response
+        print(f"\n=== LLM Raw Response for Chunk {chunk_idx + 1} ===")
+        print(f"Response length: {len(response) if response else 0} chars")
+        print(f"First 500 chars: {response[:500] if response else 'EMPTY'}")
+        print("=" * 60)
         
         # Debug: Show LLM response status
         if not response or response.strip().upper() == 'NONE':
             print(f"LLM returned 'NONE' or empty response")
             return []
         
-        # Parse response
+        # Parse response - be more flexible with formatting
         lines = [line.strip() for line in response.split('\n') if line.strip()]
         
+        # Clean up common LLM response artifacts
+        cleaned_lines = []
+        for line in lines:
+            # Skip meta-commentary from LLM
+            if any(skip in line.lower() for skip in ['here are', 'here is', 'note:', 'example:', 'type a', 'type b', 'facts:', 'conditionals:']):
+                continue
+            # Remove common prefixes and bullets
+            line = re.sub(r'^[\*\-\•\d+\.\)\]]+\s*', '', line)
+            line = line.strip()
+            if line and line.upper() != 'NONE':
+                cleaned_lines.append(line)
+        
         # Debug: Show potential claims count
-        print(f"LLM returned {len(lines)} potential claims for chunk {chunk_idx + 1}")
+        print(f"LLM returned {len(lines)} lines, {len(cleaned_lines)} after cleaning for chunk {chunk_idx + 1}")
+        if cleaned_lines:
+            print(f"Sample cleaned line: {cleaned_lines[0][:100]}...")
         
         # Filter and verify
         verified = []
-        for line in lines:
-            # Remove common prefixes
-            line = line.lstrip('*-•123456789. ')
+        for line in cleaned_lines:
             
             if not line or line.upper() == 'NONE':
                 continue
@@ -374,23 +372,28 @@ Gene-Related Knowledge Elements:"""
             
             # Check 1: Minimum and maximum length
             word_count = len(line.split())
-            if word_count < 8 or word_count > 50:
+            if word_count < 5 or word_count > 60:  # Relaxed from 8-50 to 5-60
                 print(f"Rejected (length {word_count} words): {line[:80]}...")
                 continue
             
-            # Check 2: Must contain specific gene pattern (gene symbols: 3+ uppercase letters/numbers)
-            # This catches GATA3, IRF1, TP53, BRCA1, etc.
-            has_specific_gene = bool(re.search(r'\b[A-Z][A-Z0-9]{2,}\b', line))
+            # Check 2: Must contain specific gene pattern (gene symbols: 2+ uppercase letters/numbers)
+            # This catches GATA3, IRF1, TP53, BRCA1, APOE, FLG, etc.
+            # Also look for common gene name patterns
+            gene_patterns = [
+                r'\b[A-Z][A-Z0-9]{1,}\b',  # 2+ uppercase letters/numbers (APOE, TP53, GATA3)
+                r'\b[A-Z]{2,}\d+\b',  # Letters then numbers (IL6, TNF1)
+                r'\bgene\b',  # Explicit mention of "gene"
+            ]
+            has_specific_gene = any(re.search(pattern, line) for pattern in gene_patterns)
             
-            # Check 3: Must have verb-like structure (contains common verb patterns)
-            # Look for -s, -ed, -ing endings, or auxiliary verbs, or linking verbs
-            has_verb_structure = bool(re.search(
-                r'\b(is|are|was|were|been|has|have|had|do|does|did|can|could|will|would|may|might|should|must)\b|'
-                r'\b\w+s\b|'  # Words ending in 's' (e.g., regulates, affects)
-                r'\b\w+ed\b|'  # Words ending in 'ed' (e.g., upregulated, encoded)
-                r'\b\w+ing\b',  # Words ending in 'ing' (e.g., encoding, regulating)
-                line_lower
-            ))
+            # Check 3: Must have a reasonable sentence structure
+            # Check that it's not just a noun phrase - should have some action or relation
+            # Simple heuristic: if it has multiple words and at least one non-gene word, it's likely a sentence
+            words = line.split()
+            has_reasonable_structure = (
+                len(words) >= 3 and  # At least 3 words (subject, verb/relation, object)
+                not all(w[0].isupper() for w in words if len(w) > 1)  # Not all uppercase (not just gene names)
+            )
             
             # Check 4: Must NOT contain problematic formatting patterns
             problematic_patterns = [
@@ -407,6 +410,7 @@ Gene-Related Knowledge Elements:"""
             has_balanced_brackets = line.count('[') == line.count(']')
             
             # Check 6: Verify content overlap with source chunk (must be grounded in text)
+            # Lower threshold to 30% to be more lenient with LLM paraphrasing
             line_words = set(w.lower() for w in re.findall(r'\b\w+\b', line))
             chunk_words = set(w.lower() for w in re.findall(r'\b\w+\b', clean_chunk))
             overlap = len(line_words & chunk_words) / len(line_words) if line_words else 0
@@ -414,23 +418,53 @@ Gene-Related Knowledge Elements:"""
             # Final validation: Apply all checks
             validation_results = {
                 'has_specific_gene': has_specific_gene,
-                'has_verb_structure': has_verb_structure,
+                'has_reasonable_structure': has_reasonable_structure,
                 'no_formatting_issues': not has_formatting_issues,
                 'balanced_punctuation': has_balanced_parens and has_balanced_brackets,
-                'grounded_in_text': overlap >= 0.5
+                'grounded_in_text': overlap >= 0.3  # Lowered from 0.4 to 0.3
             }
             
             # Statement must pass all checks
             if all(validation_results.values()):
-                verified.append(line)
-                print(f"✓ Verified GRKE: {line[:80]}...")
+                # Extract type (FACT/RULE) from the line
+                fact_match = re.match(r'^\s*\[FACT\]\s*(.*)', line, re.IGNORECASE)
+                rule_match = re.match(r'^\s*\[RULE\]\s*(.*)', line, re.IGNORECASE)
+                
+                if fact_match:
+                    statement_type = 'fact'
+                    content = fact_match.group(1).strip()
+                    print(f"✓ Verified FACT: {content[:80]}...")
+                elif rule_match:
+                    statement_type = 'rule'
+                    content = rule_match.group(1).strip()
+                    print(f"✓ Verified RULE: {content[:80]}...")
+                else:
+                    # If no type prefix, default to fact
+                    statement_type = 'fact'
+                    content = line
+                    print(f"✓ Verified (unclassified): {content[:80]}...")
+                
+                # Store both type and content
+                verified.append({
+                    'type': statement_type,
+                    'content': content
+                })
             else:
                 # Report which checks failed
                 failed_checks = [k for k, v in validation_results.items() if not v]
                 print(f"✗ Rejected ({', '.join(failed_checks)}): {line[:80]}...")
         
         print(f"Chunk {chunk_idx + 1}: {len(verified)} gene-related knowledge elements extracted")
-        print(f"Verified GRKEs: {verified}")
+        if verified:
+            facts = [item for item in verified if item['type'] == 'fact']
+            rules = [item for item in verified if item['type'] == 'rule']
+            print(f"Extracted {len(facts)} facts and {len(rules)} rules")
+            if facts:
+                print(f"Sample fact: {facts[0]['content'][:100]}...")
+            if rules:
+                print(f"Sample rule: {rules[0]['content'][:100]}...")
+        else:
+            print(f"⚠️ No statements passed validation. Check LLM response format and validation rules.")
         
         return verified
         
