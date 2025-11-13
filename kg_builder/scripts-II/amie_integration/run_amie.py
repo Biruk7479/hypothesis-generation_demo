@@ -50,9 +50,11 @@ def run_amie(input_tsv: Path, output_dir: Path, min_support: int = 10, min_confi
         '-minc', str(min_confidence),   # Minimum confidence  
         '-maxad', str(max_rule_length), # Maximum rule atoms
         '-bias', 'lazy',                # Use lazy evaluation (faster)
-        '-nc',                          # No constants in rule bodies
+        '-nc', '4',                     # No constants in rule bodies
         str(input_tsv)
     ]
+
+    cmd.append(str(input_tsv))
     
     try:
         logging.info(f"  Executing: {' '.join(cmd)}")
